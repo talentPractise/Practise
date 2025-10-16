@@ -1,0 +1,154 @@
+main.py
+
+1. This file is the main entry point of the entire FastAPI project.
+It defines how the application starts, configures, and runs.
+
+2. The first thing it does is initialize OpenTelemetry tracing and metrics exporters —
+this happens before the FastAPI app is even created.
+This setup allows the application to automatically collect traces and performance metrics for observability.
+
+3. Next, the file creates the FastAPI application instance —
+defining the title, description, and version of the API.
+
+
+5. Then, custom exception handlers are registered.
+These make sure the app returns clean, consistent error responses instead of raw error messages.
+
+6. After that, it includes all the API routers,
+which connect the versioned routes to the main app.
+First, we create a router instance and include the index routes and request routes.
+The index routes contain one endpoint — /health,
+which is used to check the health of the server and ensure it’s working properly.
+The request routes include the /rate and /rate-only endpoints.
+This endpoints handle the main business logic for cost estimation and rate retrieval.
+
+7. Once the app is created and configured,
+OpenTelemetry instrumentation is applied to FastAPI.
+This automatically adds tracing and metrics to all HTTP requests —
+it measures latency, errors, and performance attributes for every request.
+Some internal routes like health , metrics and these are excluded from tracing.
+And here we are logging the exception
+
+8. The file then sets up a service factory,
+which creates a cost_estimation_service instance that will be used for caching and background operations.
+
+9. A background task is defined that runs every 24 hours.
+This task refreshes payment method hierarchies and specialty codes, to make sure the system always works with the latest information.
+
+10. Finally, the file defines a FastAPI lifespan event.
+This starts the background cache refresh task when the app launches
+and ensures it shuts down cleanly when the app stops.
+
+11. Let see our main endpoint.
+When someone hits the /rate endpoint, we trace the lifecycle of the request for observability, which helps with debugging and monitoring.
+The endpoint calls the estimate_cost method, which is defined in the cost_estimate_service.
+We also include all relevant headers in the request to ensure internal services can be accessed properly.
+
+We also have rate-only in this endpoint we will get rate only.
+
+Next, we will dive into the estimate_cost method.
+Up to this point, does anyone have any questions?
+
+12. Here, we first set up our benefit request, rate request, highest_member_pay_context, token, and the number of providers in the request.
+We then pass the request to the to_get_benefit method. Essentially, this method returns a list of BenefitRequest objects from the request.
+If you look at the code, we iterate through each providerInfo in the request, access all the relevant values, and create a ServiceCodeInfo object.
+We then create a BenefitRequest object using the benefitProjectType and membershipID from the request along with this ServiceCodeInfo object, and append it to the benefit_request list.
+Once the iteration is complete, we return the list.
+
+
+
+13. When we pass a CostEstimatorRequest to the to_rate_criteria method, it converts the request into a list of CostEstimatorRateCriteria objects, which the Rate Service uses to fetch pricing information.
+If there is no provider information, the method creates a single object with empty provider details, mark it as out-of-network, and fills in only the service and ZIP code information.
+If there is provider information, the method creates object for each provider, including all relevant details like provider ID, service code and type, location, network ID, and provider specialty. It also applies formatting to ensure IDs and codes are clean and consistent, and marks these as in-network.
+
+The final list provides the Rate Service with everything it needs to determine costs for each service-provider combination.
+
+14. InsuranceContext is like a workspace that holds all the information needed to calculate how much a member has to pay for a healthcare service. It is initialized with default values and gets updated as the calculation progresses.
+
+15. TokenService is a helper that gets authentication tokens from a secure server.
+It automatically retries if something goes wrong, keeps track of errors, and measures how long it takes.
+
+16. num_providers is the number of providers in the request
+
+17. asyncio.gather is used to run multiple async functions concurrently.t takes multiple awaitable objects runs them in parallel, returning their results as a list once all are complete.
+gathered_result is a list containing the results of all these async calls, in the same order as they were passed to asyncio.gather.
+
+optional -> The * operator converts a list of coroutines into separate arguments so asyncio.gather can execute them concurrently.
+
+18.  we will look into get_rate method.
+First we are building params in the params we are passing rate_criteria object and in that method we are checking for in-network and out-of-network based on that we are setting the params with values.
+This params will be used in our logic as well as in out query.
+
+Here we are checking isOutofNetork.
+If true then we are calling this method with params and in this method we are getting the query "get_out_of_netork_rate". RATE_QUERIES is a dictionary which holds key as query file name and value as method that load the content of the file.
+So we got the query and we are handling errors if not found the query and now through execute_query method we are executing the query in SPANNER and returning the result.
+So we got the result now we build the negotiated rate.
+Here if we didn't find any result we are returning isRateFound=False and these values.
+If rate found we are extracting the first rate and returning the NegotiatedRate with values.
+If we dont find any rate we go to get_claim_based_rate. In that method we are running the query "get_claim_based_rate" and if we don't find any result then we are adding additional params like provider-specialty-code and provider-type which will be used in our logic and as well as query.
+So after this we are getting provider_info_result, in _get_provider_info we are passing our params and based on our params set we are running query.
+Here first we prioritizing providerSpecialtycode then providertype 
+If providerSpecialtycode is there then take this query
+if not then check if provider-type is present in params if so then take this query
+else if both not present then we go for this query.
+After getting the query we execute the query and get the result.
+if get multiple provider then we are selecting those provider with highest pbg_score
+So we got the provider_info with with highest_pbg_score.
+
+Now we are again updating our params.
+In this if all these are presents and pbg_number is not the contract-type is "STANDARD" and if pbg_present contract-type is "N" Non-standard-rate
+
+Then we are checking if contract-type is 'S' then we are executing query for "Standard-Rate"
+if we got the result then we are building the negotiated rate .
+
+if rate not found then we are going to Non-standard-rate.
+In this we are running query based on params if params have specialty-code then we are executing non-standard-rate-with-specialty-code if not present then checking for provider-type and if present then executing this query else both are not present then we are executing this query 
+After running we got the result and if we get multiple rate then we are selecting the best payment method basically we are selecting the rate based on highest  payment_method_score and if we get multiple rate for the highest payment_score we are checking service-group-changed-indicator and service-grouping-priority-nbr.
+Among them we are prioritizing the service-group-changed-indicator .
+If service-group-changed-indicator='Y' is there then we are selecting the max rate where 
+service-group-changed-indicator='Y' if not then we are checking for service-group-changed-indicator='N'
+If there are multiple non-standard rates with the same priority, select the best one.
+And then filtering to get only the top priority rates and among them getting the max-rate
+
+And building the rate and if we don't find any rate then we are going for default rate
+and in default rate we are doing the same thing as we did for non-standar-rate.
+And then building the rate. 
+If rate is not found then we are returning the NegotiatedRate with rateNotFound=True
+
+** So this is the logic for get_rate.
+
+Now we will look into get_benefit where we are getting benefit-response as well as we are handling all the exceptions 
+And similarly we are calling get_accumulator and getting accumulator-response
+
+
+
+
+19. In rate_list  it takes the first num_providers results from gathered_result → these are the rate objects for each provider and stores them in rate_list.
+
+Creates a dictionary mapping provider → rate.
+Uses provider.hash() as the key and the corresponding NegotiatedRate as the value.
+Makes it easy to lookup a provider’s rate later.
+
+similarly we are doing for benefit_response_list Creates a dictionary mapping each provider → benefit response.
+This allows fast lookup of benefit data per provider.
+
+In accumulator_response , it takes the last result from gathered_result, which is the accumulator data for the request.
+It is stored separately because there is only one accumulator response for the request, not per provider.
+
+
+
+20. Here we are calling build_cost_estimator_response.
+This method is the core processing function that transforms raw data from external services (benefits, rates, accumulators) into a structured cost estimate response for each provider.
+We are passing retrieved data.
+
+This method retrieve PCP specialty codes from cache.
+cost_estimator_info_list here we process each provider in parallel calling this method for each providers. This wrapper function handles the mapping of benefits , rates and accumulators to cost estimates.
+
+For each provider we checks if benefits were found if not then returning error response.
+
+And here we are calling get_selected_benefits basically it filters and selects benefits that match the provider's characteristics like (tier, designation, network category).
+
+The find_highest_member_pay method is a critical calculation function that determines which benefit configuration results in the highest member responsibility.
+
+
+
